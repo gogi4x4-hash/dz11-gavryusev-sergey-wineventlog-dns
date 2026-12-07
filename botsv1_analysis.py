@@ -94,7 +94,10 @@ def subdomain_depth(name: str) -> int:       # глубина поддомена
 dns['domain_length'] = dns['QueryName'].str.len()          # длина имени
 dns['subdomain_depth'] = dns['QueryName'].apply(subdomain_depth)
 dns['dga_like'] = dns['QueryName'].apply(is_dga_like)      # DGA-детект
-dns['suspicious'] = (dns['domain_length'] > 30) | (dns['subdomain_depth'] >= 2) | dns['dga_like']
+# отдельный признак: явный маркер C2-инфраструктуры в левом поддомене (c2.*)
+dns['c2_marker'] = dns['QueryName'].str.lower().str.match(r'^c[2d]\.')
+dns['suspicious'] = ((dns['domain_length'] > 30) | (dns['subdomain_depth'] >= 2)
+                     | dns['dga_like'] | dns['c2_marker'])
 
 # --- Итоги -------------------------------------------------------------------------
 
@@ -107,7 +110,7 @@ win_part = win_counts.rename('Событие').reset_index()
 win_part.columns = ['label', 'count']
 win_part['source'] = 'WinEventLog'
 
-dns_part = (dns['QueryName'].value_counts().head(10)
+dns_part = (dns[dns['suspicious']]['QueryName'].value_counts().head(10)  # только подозрительные
             .rename_axis('label').reset_index(name='count'))
 dns_part['source'] = 'DNS'
 top10 = pd.concat([win_part, dns_part]).sort_values('count', ascending=False).head(10)
