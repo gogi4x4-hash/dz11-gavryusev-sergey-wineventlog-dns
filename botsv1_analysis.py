@@ -1,61 +1,70 @@
-# ДЗ 11 — анализ логов botsv1 (Python для аналитика ИБ)
+# ДЗ 11 — анализ логов botsv1 (WinEventLog + DNS)
 # Гаврюсев Сергей Юрьевич
-# Скрипт-версия ноутбука botsv1_analysis.ipynb (то же самое, без вывода графиков в ячейки)
-# Запуск: python botsv1_analysis.py  (графика сохранится в top10.png и dns_clients.png)
+# Основной скрипт работы; наглядный прогон с графиками — в botsv1_analysis.ipynb
+# Запуск: python botsv1_analysis.py  (данные: botsv1.json рядом со скриптом)
+# На выходе: топ-10 подозрительных событий + графики top10_suspicious.png, dns_by_client.png
 
-#% cell 1
-import json
-import pandas as pd
-import matplotlib.pyplot as plt
-import seaborn as sns
+import json                                  # читаем JSON-выгрузку из Splunk
+import re                                    # регулярки для DGA-детекта доменов
+import pandas as pd                          # таблицы и группировки
+import matplotlib.pyplot as plt              # сами графики
+import seaborn as sns                        # графики в seaborn (по условию ДЗ)
 
-sns.set_theme(style='whitegrid')
-plt.rcParams['figure.dpi'] = 110
+sns.set_theme(style='whitegrid')             # единый стиль графиков
+plt.rcParams['figure.dpi'] = 110             # нормальное разрешение на выходе
 
-#% cell 2
-with open('botsv1.json', encoding='utf-8') as f:
-    raw = json.load(f)
+# --- Загрузка данных -----------------------------------------------------------
 
-df = pd.json_normalize([rec['result'] for rec in raw])
+with open('botsv1.json', encoding='utf-8') as f:      # выгрузка Splunk: массив объектов
+    raw = json.load(f)                                 # с одним полезным ключом result
+
+df = pd.json_normalize([rec['result'] for rec in raw]) # разворачиваем result в таблицу
 print('Всего записей:', len(df))
 
-#% cell 3
-# Делим логи по типу источника
-is_dns = df.get('LogName', pd.Series(dtype=str)) == 'DNS'
-dns = df[is_dns].copy()
-win = df[~is_dns].copy()
+# --- Разделение логов ----------------------------------------------------------
+
+is_dns = df['LogName'] == 'DNS'              # DNS-логи помечены отдельным LogName
+dns = df[is_dns].copy()                      # отдельно DNS-запросы
+win = df[~is_dns].copy()                     # отдельно Windows Security
 print('WinEventLog:', len(win), '| DNS:', len(dns))
 
-#% cell 4
+# --- Приведение времени к датам --------------------------------------------------
+
+# В выгрузке Windows-событий время разложено по полям date_* — собираем из них Timestamp
 def to_datetime(row):
     months = {'january':1,'february':2,'march':3,'april':4,'may':5,'june':6,
               'july':7,'august':8,'september':9,'october':10,'november':11,'december':12}
-    try:
+    try:                                        # кривые строки -> NaT, не падение
         return pd.Timestamp(int(row['date_year']), months[str(row['date_month']).lower()],
                             int(row['date_mday']), int(row['date_hour']),
                             int(row['date_minute']), int(row['date_second']))
     except (KeyError, ValueError):
         return pd.NaT
 
-for d in (win, dns):
+for d in (win, dns):                          # единое поле времени у обоих логов
     d['TimeCreated'] = d.apply(to_datetime, axis=1)
 
-win['EventID'] = pd.to_numeric(win['EventCode'], errors='coerce')
-win = win.dropna(subset=['EventID', 'TimeCreated'])
+win['EventID'] = pd.to_numeric(win['EventCode'], errors='coerce')  # EventCode -> числа
+win = win.dropna(subset=['EventID', 'TimeCreated'])                # без даты/id не работает
 dns['TimeCreated'] = dns['TimeCreated'].fillna(pd.to_datetime(dns['_time'], errors='coerce', utc=True))
-dns = dns.dropna(subset=['QueryName'])
-win[['TimeCreated', 'EventID', 'ComputerName']].head()
+dns = dns.dropna(subset=['QueryName'])                              # без имени запроса смысла нет
 
-#% cell 5
+# --- Что вообще есть в логах ------------------------------------------------------
+
 print('Все EventID в логе:')
-print(win['EventID'].value_counts())
+print(win['EventID'].value_counts())           # сводка по кодам событий
 
-#% cell 6
-# События, заслуживающие внимания аналитика ИБ
+# --- Подозрительные события Windows ------------------------------------------------
+
+# События, заслуживающие внимания аналитика ИБ:
+# 4624 — успешный вход (нет 4625 неудачных в выборке, смотрим сами входы)
+# 4656 — запрос дескриптора/доступа к объекту
+# 4688/4689 — создание/завершение процесса
+# 4703 — изменение привилегий (token right adjustment)
 suspicious_ids = [4624, 4656, 4688, 4689, 4703]
 win_susp = win[win['EventID'].isin(suspicious_ids)].copy()
 
-event_names = {
+event_names = {                               # подписи кодов для отчёта
     4624: 'Успешный вход',
     4656: 'Запрос доступа к объекту',
     4688: 'Создание процесса',
@@ -64,42 +73,36 @@ event_names = {
 }
 win_counts = win_susp['EventID'].value_counts().rename(
     lambda x: f'{x} — {event_names.get(int(x), "?")}')
-win_counts
+print('Подозрительные события WinEventLog:')
+print(win_counts)
 
-#% cell 7
-import re
+# --- Подозрительные DNS-запросы ----------------------------------------------------
 
 def is_dga_like(name: str) -> bool:
-    """Домен выглядит как случайный набор символов (DGA)."""
-    label = name.split('.')[0]
-    if len(label) < 6:
+    """Домен выглядит как случайный набор символов (DGA-малварь)."""
+    label = name.split('.')[0]               # берём самое левое имя
+    if len(label) < 6:                       # короткие не считаем
         return False
     letters = re.sub(r'[^a-z]', '', label.lower())
-    # у случайного набора мало гласных и много цифр/согласных подряд
-    digits = sum(c.isdigit() for c in label)
+    digits = sum(c.isdigit() for c in label) # цифры внутри имени — плохой признак
     vowels = sum(c in 'aeiouy' for c in letters)
     return digits >= 2 or (len(letters) >= 6 and vowels / len(letters) < 0.25)
 
-def subdomain_depth(name: str) -> int:
+def subdomain_depth(name: str) -> int:       # глубина поддомена: c2.evil.com -> 1
     return name.count('.') - 1
 
-dns['domain_length'] = dns['QueryName'].str.len()
+dns['domain_length'] = dns['QueryName'].str.len()          # длина имени
 dns['subdomain_depth'] = dns['QueryName'].apply(subdomain_depth)
-dns['dga_like'] = dns['QueryName'].apply(is_dga_like)
+dns['dga_like'] = dns['QueryName'].apply(is_dga_like)      # DGA-детект
 dns['suspicious'] = (dns['domain_length'] > 30) | (dns['subdomain_depth'] >= 2) | dns['dga_like']
 
-dns[['QueryName', 'QueryType', 'ClientIP', 'domain_length', 'subdomain_depth',
-     'dga_like', 'suspicious']]
+# --- Итоги -------------------------------------------------------------------------
 
-#% cell 8
-dns_counts = dns['QueryName'].value_counts()
-susp_dns = dns[dns['suspicious']]
 print('Всего DNS-запросов:', len(dns))
-print('Подозрительных:', len(susp_dns))
-susp_dns[['QueryName', 'ClientIP', 'domain_length', 'dga_like']]
+print('Подозрительных:', int(dns['suspicious'].sum()))
+print(dns[dns['suspicious']][['QueryName', 'ClientIP']].drop_duplicates())
 
-#% cell 9
-# Собираем объединённый рейтинг подозрительных событий
+# Объединённый топ-10 подозрительного из обоих логов
 win_part = win_counts.rename('Событие').reset_index()
 win_part.columns = ['label', 'count']
 win_part['source'] = 'WinEventLog'
@@ -118,9 +121,8 @@ plt.ylabel('Событие')
 plt.legend(title='Тип лога')
 plt.tight_layout()
 plt.savefig('top10_suspicious.png', bbox_inches='tight')
-plt.show()
+plt.close()
 
-#% cell 10
 # Дополнительно: распределение подозрительных DNS-запросов по клиентам
 plt.figure(figsize=(9, 5))
 sns.countplot(data=dns[dns['suspicious']], y='ClientIP', hue='suspicious',
@@ -130,4 +132,6 @@ plt.xlabel('Количество запросов')
 plt.ylabel('Client IP')
 plt.tight_layout()
 plt.savefig('dns_by_client.png', bbox_inches='tight')
-plt.show()
+plt.close()
+
+print('Графики сохранены: top10_suspicious.png, dns_by_client.png')

@@ -6,8 +6,9 @@
 
 ## Состав
 
+- `botsv1_analysis.py` — основной скрипт (загрузка, нормализация, детект подозрительных, графики)
+- `botsv1_analysis.ipynb` — тот же анализ в виде ноутбука (наглядный прогон с графиками в ячейках)
 - `botsv1.json` — исходные логи (выгрузка Splunk, 38 событий: 35 Windows + 3 DNS)
-- `botsv1_analysis.ipynb` — ноутбук с анализом (загрузка, нормализация, детект подозрительных, графики)
 - `top10_suspicious.png` — итоговый график топ-10 подозрительных событий
 - `dns_by_client.png` — подозрительные DNS-запросы по клиентским IP
 
@@ -15,17 +16,11 @@
 
 ```bash
 uv venv .venv
-uv pip install --python .venv/bin/python pandas matplotlib seaborn nbformat nbclient ipykernel
-.venv/bin/python -c "
-import nbformat
-from nbclient import NotebookClient
-nb = nbformat.read('botsv1_analysis.ipynb', as_version=4)
-NotebookClient(nb, timeout=300).execute()
-nbformat.write(nb, 'botsv1_analysis.ipynb')
-"
+uv pip install --python .venv/bin/python pandas matplotlib seaborn
+.venv/bin/python botsv1_analysis.py
 ```
 
-Или открыть ноутбук в Jupyter и запустить все ячейки.
+Библиотеки: pandas, matplotlib, seaborn (по условию ДЗ).
 
 ## Краткие выводы
 
